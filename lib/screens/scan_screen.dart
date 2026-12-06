@@ -593,13 +593,41 @@ class ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
           }
         },
         onDelete: () async {
-          Navigator.of(sheetCtx).pop();
-          await NookDatabase.instance.deleteItem(match.item);
+          final confirmed = await showDialog<bool>(
+            context: sheetCtx,
+            builder: (dialogCtx) => AlertDialog(
+              title: const Text('移至垃圾桶'),
+              content: Text(
+                '確定要將「${match.item.name}」移至垃圾桶嗎？\n項目將在垃圾桶保留 30 天，期間隨時可還原。',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogCtx).pop(false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () => Navigator.of(dialogCtx).pop(true),
+                  child: const Text('確認移入'),
+                ),
+              ],
+            ),
+          );
+          if (confirmed != true) return;
+
+          if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+          await NookDatabase.instance.moveToTrash(match.item);
           widget.onDatabaseChanged();
           _lastMatchHoldUntil = DateTime.fromMillisecondsSinceEpoch(0);
-          setState(() {
-            _matches.removeWhere((m) => m.item.id == match.item.id);
-          });
+          if (mounted) {
+            setState(() {
+              _matches.removeWhere((m) => m.item.id == match.item.id);
+            });
+            _showSnack('已將「${match.item.name}」移至垃圾桶（30 天後自動刪除）');
+          }
         },
       ),
     );

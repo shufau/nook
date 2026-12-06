@@ -412,7 +412,7 @@ class ItemDetailSheet extends StatelessWidget {
                     child: FilledButton.icon(
                       onPressed: onDelete,
                       icon: const Icon(Icons.delete_outline, size: 18),
-                      label: const Text('刪除收藏'),
+                      label: const Text('移至垃圾桶'),
                       style: FilledButton.styleFrom(
                         backgroundColor: const Color(0xFFDC2626),
                         foregroundColor: Colors.white,

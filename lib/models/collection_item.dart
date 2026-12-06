@@ -11,6 +11,7 @@ class CollectionItem {
   final String imagePath;
   final List<double> embedding;
   final String createdAt;
+  final String? deletedAt;
 
   const CollectionItem({
     this.id,
@@ -23,9 +24,23 @@ class CollectionItem {
     required this.imagePath,
     required this.embedding,
     required this.createdAt,
+    this.deletedAt,
   });
 
   String get series => tags.isEmpty ? '無標籤' : tags.join('、');
+
+  bool get isDeleted => deletedAt != null && deletedAt!.trim().isNotEmpty;
+
+  /// 距離 30 天自動永久刪除還剩幾天（0 ~ 30）
+  int get remainingTrashDays {
+    if (!isDeleted) return 30;
+    final deletedDt = DateTime.tryParse(deletedAt!);
+    if (deletedDt == null) return 30;
+    final expireDt = deletedDt.add(const Duration(days: 30));
+    final diff = expireDt.difference(DateTime.now());
+    if (diff.isNegative) return 0;
+    return (diff.inHours / 24).ceil().clamp(0, 30);
+  }
 
   CollectionItem copyWith({
     int? id,
@@ -39,6 +54,8 @@ class CollectionItem {
     String? imagePath,
     List<double>? embedding,
     String? createdAt,
+    String? deletedAt,
+    bool clearDeletedAt = false,
   }) {
     return CollectionItem(
       id: id ?? this.id,
@@ -51,6 +68,7 @@ class CollectionItem {
       imagePath: imagePath ?? this.imagePath,
       embedding: embedding ?? this.embedding,
       createdAt: createdAt ?? this.createdAt,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     );
   }
 
@@ -73,6 +91,7 @@ class CollectionItem {
       'image_path': imagePath,
       'embedding_json': jsonEncode(embedding),
       'created_at': createdAt,
+      'deleted_at': deletedAt,
     };
   }
 
@@ -114,6 +133,7 @@ class CollectionItem {
       imagePath: map['image_path'] as String? ?? '',
       embedding: rawList.map((e) => (e as num).toDouble()).toList(),
       createdAt: map['created_at'] as String? ?? '',
+      deletedAt: map['deleted_at'] as String?,
     );
   }
 }

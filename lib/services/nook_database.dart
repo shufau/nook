@@ -18,6 +18,8 @@ class NookDatabase {
   NookDatabase._();
   static final NookDatabase instance = NookDatabase._();
 
+  static const int trashRetentionDays = 30;
+
   static const List<String> defaultSeedTags = [
     '娃娃',
     '立牌',
@@ -57,7 +59,7 @@ class NookDatabase {
 
     return openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE items (
@@ -71,7 +73,8 @@ class NookDatabase {
             note TEXT NOT NULL,
             image_path TEXT NOT NULL,
             embedding_json TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            deleted_at TEXT
           )
         ''');
 
@@ -89,7 +92,23 @@ class NookDatabase {
           );
         }
       },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _ensureDeletedAtColumn(db);
+        }
+      },
+      onOpen: (db) async {
+        await _ensureDeletedAtColumn(db);
+      },
     );
+  }
+
+  Future<void> _ensureDeletedAtColumn(DatabaseExecutor db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(items)');
+    final hasDeletedAt = cols.any((c) => c['name'] == 'deleted_at');
+    if (!hasDeletedAt) {
+      await db.execute('ALTER TABLE items ADD COLUMN deleted_at TEXT');
+    }
   }
 
   Future<void> _createTagsTable(DatabaseExecutor db) async {
@@ -184,15 +203,47 @@ class NookDatabase {
     return copied.path;
   }
 
+  /// 取得所有「未移入垃圾桶」的正常收藏項目
   Future<List<CollectionItem>> getAllItems() async {
     final db = await database;
     final orderIndex = await _getTagOrderIndex(db);
-    final rows = await db.query('items', orderBy: 'id DESC');
+    final rows = await db.query(
+      'items',
+      where: 'deleted_at IS NULL OR deleted_at = ?',
+      whereArgs: [''],
+      orderBy: 'id DESC',
+    );
     return rows.map((row) {
       final item = CollectionItem.fromMap(row);
       final sortedTags = _sortTagsByGlobalOrder(item.tags, orderIndex);
       return item.copyWith(tags: sortedTags);
     }).toList();
+  }
+
+  /// 取得垃圾桶內所有項目（依刪除時間由新到舊排序）
+  Future<List<CollectionItem>> getTrashItems() async {
+    final db = await database;
+    final orderIndex = await _getTagOrderIndex(db);
+    final rows = await db.query(
+      'items',
+      where: 'deleted_at IS NOT NULL AND deleted_at != ?',
+      whereArgs: [''],
+      orderBy: 'deleted_at DESC, id DESC',
+    );
+    return rows.map((row) {
+      final item = CollectionItem.fromMap(row);
+      final sortedTags = _sortTagsByGlobalOrder(item.tags, orderIndex);
+      return item.copyWith(tags: sortedTags);
+    }).toList();
+  }
+
+  /// 取得目前垃圾桶內的項目數量
+  Future<int> getTrashCount() async {
+    final db = await database;
+    final res = await db.rawQuery(
+      "SELECT COUNT(*) AS cnt FROM items WHERE deleted_at IS NOT NULL AND deleted_at != ''",
+    );
+    return (res.first['cnt'] as int?) ?? 0;
   }
 
   Future<CollectionItem> insertItem(CollectionItem item) async {
@@ -214,7 +265,7 @@ class NookDatabase {
 
     final orderIndex = await _getTagOrderIndex(db);
     final sortedTags = _sortTagsByGlobalOrder(item.tags, orderIndex);
-    final sortedItem = item.copyWith(tags: sortedTags);
+    final sortedItem = item.copyWith(tags: sortedTags, clearDeletedAt: true);
 
     final id = await db.insert('items', sortedItem.toMap());
     final saved = sortedItem.copyWith(id: id);
@@ -250,10 +301,57 @@ class NookDatabase {
       where: 'id = ?',
       whereArgs: [sortedItem.id],
     );
-    NookVectorCache.instance.upsertItem(sortedItem);
+
+    if (sortedItem.isDeleted) {
+      NookVectorCache.instance.removeItem(sortedItem.id!);
+    } else {
+      NookVectorCache.instance.upsertItem(sortedItem);
+    }
   }
 
-  Future<void> deleteItem(CollectionItem item) async {
+  /// 軟刪除：將收藏移至垃圾桶（保留圖片，30 天內可還原）
+  Future<void> moveToTrash(CollectionItem item) async {
+    if (item.id == null) return;
+    final db = await database;
+    final now = DateTime.now().toIso8601String();
+    await db.update(
+      'items',
+      {'deleted_at': now},
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
+    NookVectorCache.instance.removeItem(item.id!);
+  }
+
+  /// 從垃圾桶還原回收藏庫與向量快取
+  Future<void> restoreFromTrash(CollectionItem item) async {
+    if (item.id == null) return;
+    final db = await database;
+    await db.update(
+      'items',
+      {'deleted_at': null},
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
+
+    final rows = await db.query(
+      'items',
+      where: 'id = ?',
+      whereArgs: [item.id],
+      limit: 1,
+    );
+    if (rows.isNotEmpty) {
+      final orderIndex = await _getTagOrderIndex(db);
+      final restored = CollectionItem.fromMap(rows.first);
+      final sortedTags = _sortTagsByGlobalOrder(restored.tags, orderIndex);
+      NookVectorCache.instance.upsertItem(
+        restored.copyWith(tags: sortedTags, clearDeletedAt: true),
+      );
+    }
+  }
+
+  /// 立即永久刪除（自資料庫與本機圖片檔案徹底移除）
+  Future<void> permanentlyDeleteItem(CollectionItem item) async {
     if (item.id == null) return;
     final db = await database;
     await db.delete('items', where: 'id = ?', whereArgs: [item.id]);
@@ -262,9 +360,40 @@ class NookDatabase {
     if (item.imagePath.isNotEmpty) {
       final f = File(item.imagePath);
       if (await f.exists()) {
-        await f.delete();
+        try {
+          await f.delete();
+        } catch (_) {}
       }
     }
+  }
+
+  /// 向下相容別名（直接永久刪除）
+  Future<void> deleteItem(CollectionItem item) => permanentlyDeleteItem(item);
+
+  /// 清空整個垃圾桶
+  Future<void> emptyTrash() async {
+    final trashItems = await getTrashItems();
+    for (final item in trashItems) {
+      await permanentlyDeleteItem(item);
+    }
+  }
+
+  /// 清除移入垃圾桶已滿 30 天的過期項目
+  Future<int> purgeExpiredTrash() async {
+    final trashItems = await getTrashItems();
+    final cutoff = DateTime.now().subtract(
+      const Duration(days: trashRetentionDays),
+    );
+    int purgedCount = 0;
+
+    for (final item in trashItems) {
+      final deletedDt = DateTime.tryParse(item.deletedAt ?? '');
+      if (deletedDt != null && deletedDt.isBefore(cutoff)) {
+        await permanentlyDeleteItem(item);
+        purgedCount++;
+      }
+    }
+    return purgedCount;
   }
 
   Future<List<String>> getAllTags() async {
@@ -273,7 +402,12 @@ class NookDatabase {
 
     final now = DateTime.now().toIso8601String();
     int nextOrder = await _nextTagSortOrder(db);
-    final itemRows = await db.query('items', columns: ['series', 'tags_json']);
+    final itemRows = await db.query(
+      'items',
+      columns: ['series', 'tags_json'],
+      where: 'deleted_at IS NULL OR deleted_at = ?',
+      whereArgs: [''],
+    );
     for (final row in itemRows) {
       for (final tag in _extractTagsFromRow(row)) {
         final inserted = await db.insert(

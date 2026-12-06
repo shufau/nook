@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'package:flutter_localizations/flutter_localizations.dart'
+    hide GlobalMaterialLocalizations;
 import 'package:material_ui/material_ui.dart';
 import 'models/collection_item.dart';
 import 'screens/home_shell.dart';
@@ -11,6 +13,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await SettingsService.instance.load();
+
+  // 啟動時自動永久清除移入垃圾桶超過 30 天的項目
+  await NookDatabase.instance.purgeExpiredTrash();
 
   final rawItems = await NookDatabase.instance.getAllItems();
   final upgradedItems = <CollectionItem>[];
@@ -94,6 +99,17 @@ class NookApp extends StatelessWidget {
         return MaterialApp(
           title: 'NOOK',
           debugShowCheckedModeBanner: false,
+          locale: const Locale('zh', 'TW'),
+          supportedLocales: const [
+            Locale('zh', 'TW'),
+            Locale('zh'),
+            Locale('en'),
+          ],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
           themeMode: SettingsService.instance.themeMode,
           theme: lightTheme,
           darkTheme: darkTheme,

@@ -13,12 +13,20 @@ class NookVectorCache {
   void rebuildCache(List<CollectionItem> items) {
     _items
       ..clear()
-      ..addAll(items.map((item) => item.copyWith(
-            embedding: _l2Normalize(item.embedding),
-          )));
+      ..addAll(
+        items.where((item) => !item.isDeleted).map(
+              (item) => item.copyWith(
+                embedding: _l2Normalize(item.embedding),
+              ),
+            ),
+      );
   }
 
   void upsertItem(CollectionItem item) {
+    if (item.isDeleted) {
+      if (item.id != null) removeItem(item.id!);
+      return;
+    }
     final normalized = item.copyWith(embedding: _l2Normalize(item.embedding));
     final idx = _items.indexWhere((e) => e.id == item.id);
     if (idx >= 0) {

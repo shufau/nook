@@ -6,6 +6,7 @@ import '../services/exchange_rate_service.dart';
 import '../services/settings_service.dart';
 import '../services/vector_cache.dart';
 import '../widgets/tag_management_sheet.dart';
+import '../widgets/trash_bin_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
   final VoidCallback onDatabaseChanged;
@@ -21,6 +22,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   String _storageSizeText = '計算中...';
+  int _trashCount = 0;
   bool _isBackingUp = false;
   bool _isRefreshingRate = false;
 
@@ -28,6 +30,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     _calculateStorageSize();
+    _loadTrashCount();
+  }
+
+  Future<void> _loadTrashCount() async {
+    final cnt = await NookDatabase.instance.getTrashCount();
+    if (mounted) {
+      setState(() => _trashCount = cnt);
+    }
+  }
+
+  Future<void> _openTrashBin() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TrashBinSheet(
+        onTrashChanged: () async {
+          await _loadTrashCount();
+          await _calculateStorageSize();
+          widget.onDatabaseChanged();
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+    await _loadTrashCount();
+    await _calculateStorageSize();
   }
 
   Future<void> _calculateStorageSize() async {
@@ -135,6 +163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (count != null) {
         widget.onDatabaseChanged();
         await _calculateStorageSize();
+        await _loadTrashCount();
         setState(() {});
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('還原成功！已載入 $count 筆資料與向量快取')),
@@ -156,7 +185,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('恢復預設設定'),
         content: const Text(
-          '確定要將主題、預設貨幣與重複提醒靈敏度恢復為初始預設值嗎？（不會影響已儲存的娃娃收藏資料）',
+          '確定要將主題、預設貨幣與重複提醒靈敏度恢復為初始預設值嗎？（不會影響已儲存的收藏資料）',
         ),
         actions: [
           TextButton(
@@ -289,7 +318,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // 重複提醒靈敏度 (0% ~ 100%)
                     Row(
                       children: [
                         Icon(
@@ -393,7 +421,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                     Divider(height: 28, color: borderColor),
 
-                    // 新增收藏預設貨幣
                     Row(
                       children: [
                         Icon(
@@ -453,7 +480,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                     Divider(height: 28, color: borderColor),
 
-                    // 匯率參考與手動更新
                     Row(
                       children: [
                         Icon(
@@ -515,6 +541,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 child: Column(
                   children: [
+                    ListTile(
+                      leading: Icon(
+                        Icons.delete_sweep_outlined,
+                        color: colorScheme.primary,
+                      ),
+                      title: const Text(
+                        '垃圾桶',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        '目前有 $_trashCount 筆項目 • 滿 30 天自動永久刪除',
+                        style: TextStyle(fontSize: 12.5, color: subTextColor),
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: _openTrashBin,
+                    ),
+                    Divider(height: 1, indent: 56, color: borderColor),
                     ListTile(
                       leading: Icon(
                         Icons.sell_outlined,
